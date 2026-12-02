@@ -1,0 +1,44 @@
+Integrating a reasoning AI model (like GPT-4o, Claude 3.5, or a local Llama 3) into your audio pipeline requires establishing a "Tool Calling" orchestrator, alongside a seamless, frameless overlay to give the user visual feedback.
+
+### Phase 1: LLM Agent Implementation Plan
+
+To connect your transcribed audio to a reasoning engine that controls the PC, you must build an agentic loop.
+
+1. **Define the PC Tools:** Write standard Python functions for the actions the PC can perform. Examples include `move_mouse(x, y)`, `type_text(string)`, `take_screenshot()`, or `run_powershell(command)`.
+2. **Schema Registration:** Wrap these Python functions in a JSON schema that describes exactly what each tool does and what arguments it requires. You pass this schema to the LLM as its "system prompt," telling it: *"You are a PC assistant. You have access to these tools."*
+3. **The Context Compiler:** When the audio pipeline finishes transcribing the user's voice (e.g., *"Open my budget and add 50 dollars to groceries"*), a Python script compiles a payload containing:
+* The transcribed text.
+* The user's detected mood (e.g., "urgent", "calm").
+* A compressed, real-time screenshot of the desktop (if using a multimodal vision model).
+
+
+4. **The ReAct Loop (Reason & Act):** The LLM receives the payload and responds not with conversational text, but with a tool-call command (e.g., `run_powershell("start excel budget.xlsx")`). Your Python script intercepts this command, executes the local code, and sends a "success" or "failure" message back to the LLM. The LLM then decides if the task is complete or if further actions are needed.
+
+### Phase 2: Visual Feedback Implementation
+
+A voice agent without visual feedback feels unresponsive and frustrating. You need a lightweight, frameless, "Always on Top" UI overlay that ignores mouse clicks (click-through) so it doesn't interrupt the user's workflow.
+
+**Recommended UI Framework:** **PyQt6** or **CustomTkinter** in Python. Both allow you to create a borderless, semi-transparent window that floats at the top or bottom center of the screen (similar to macOS Siri or the Windows Copilot bar).
+
+Here is how the visual states map to the technical pipeline:
+
+* **State 1: Passive (Invisible)**
+The UI is completely hidden. The `openWakeWord` model is silently processing audio buffers in the background.
+* **State 2: Active Listening (The Wake Word is Heard)**
+Once the wake word is detected, the PyQt6 overlay instantly fades in.
+* *Visual:* A pulsing glowing orb or a dynamic audio waveform that reacts to the microphone's volume levels. This tells the user, "I am actively recording your command."
+
+
+* **State 3: Capture Complete (Silence Detected)**
+You implement **Silero VAD** (Voice Activity Detection), a highly accurate, lightweight AI model that detects when human speech stops. Once Silero detects 700 to 1000 milliseconds of silence, it instantly cuts the recording.
+* *Visual:* The dynamic waveform abruptly stops moving and collapses into a solid, loading spinner or a glowing line. The color changes (e.g., from blue to orange). This provides immediate visual confirmation to the user that they can stop speaking—the audio is now being sent to Whisper for transcription.
+
+
+* **State 4: Transcription (What the Model Heard)**
+As soon as the local Whisper model finishes converting the audio to text, the loading spinner morphs into a text box.
+* *Visual:* The exact string of text (e.g., *"Filter out the background noise..."*) types out quickly on the screen. If the user notices the transcription is completely wrong, they can immediately say "Cancel" before the agent executes it.
+
+
+* **State 5: Intent Execution**
+While the text is displayed, the LLM processes the intent.
+* *Visual:* A small sub-text appears below the transcription (e.g., *Action: Executing PowerShell script*), and the UI fades out completely, returning control fully to the user while the PC performs the requested task.
