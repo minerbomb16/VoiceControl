@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import sys
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -522,10 +523,22 @@ class AudioEngine(QThread):
         if "Invalid number of channels" in msg:
             hint = "The selected device has no audio input."
         elif "Unanticipated host error" in msg or "Error opening" in msg:
-            hint = (
-                "The microphone is in use by another app or access was denied. "
-                "Check the Windows microphone privacy settings."
-            )
+            if sys.platform == "win32":
+                hint = (
+                    "The microphone is in use by another app or access was denied. "
+                    "Check the Windows microphone privacy settings."
+                )
+            elif sys.platform.startswith("linux"):
+                hint = (
+                    "The microphone may be in use or unavailable. Check your "
+                    "system audio input settings and make sure PortAudio and an "
+                    "ALSA, PulseAudio, or PipeWire input device are available."
+                )
+            else:
+                hint = (
+                    "The microphone is in use by another app or access was denied. "
+                    "Check the system microphone permissions."
+                )
         elif "device" in msg.lower() and "not found" in msg.lower():
             hint = "The selected device disappeared — refresh the device list."
         elif isinstance(exc, (RuntimeError, TypeError, ValueError, AttributeError)):
