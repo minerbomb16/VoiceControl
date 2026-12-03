@@ -104,12 +104,30 @@ class OverlayConfig:
 
 
 @dataclass
+class ControlConfig:
+    """Voice commands and the agent that turns text into actions.
+
+    Control is off until the user enables it. The API key is never stored
+    here: it is read from the ``VOICESCOPE_API_KEY`` environment variable.
+    """
+
+    enabled: bool = False
+    prefer_local: bool = True
+    local_url: str = "http://localhost:11434/v1"
+    local_model: str = ""
+    hosted_url: str = "https://openrouter.ai/api/v1"
+    hosted_model: str = ""
+    max_steps: int = 15
+
+
+@dataclass
 class AppConfig:
     audio: AudioConfig = field(default_factory=AudioConfig)
     vad: VadConfig = field(default_factory=VadConfig)
     transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
     voice: VoiceFilterConfig = field(default_factory=VoiceFilterConfig)
     overlay: OverlayConfig = field(default_factory=OverlayConfig)
+    control: ControlConfig = field(default_factory=ControlConfig)
     max_history: int = 100
     theme: str = "dark"
 
@@ -135,6 +153,7 @@ class AppConfig:
             "transcription": (cfg.transcription, TranscriptionConfig),
             "voice": (cfg.voice, VoiceFilterConfig),
             "overlay": (cfg.overlay, OverlayConfig),
+            "control": (cfg.control, ControlConfig),
         }
         for name, (obj, klass) in sections.items():
             data = raw.get(name)
@@ -203,6 +222,14 @@ class AppConfig:
         voice.final_highlight_ms = int(_clamp(voice.final_highlight_ms, 500, 3_000))
 
         self.max_history = int(_clamp(self.max_history, 10, 1_000))
+
+        control = self.control
+        control.prefer_local = bool(control.prefer_local)
+        control.local_url = control.local_url.strip() or "http://localhost:11434/v1"
+        control.hosted_url = control.hosted_url.strip() or "https://openrouter.ai/api/v1"
+        control.local_model = str(control.local_model).strip()
+        control.hosted_model = str(control.hosted_model).strip()
+        control.max_steps = int(_clamp(control.max_steps, 1, 60))
 
 
 def _clamp(value: float, low: float, high: float) -> float:
