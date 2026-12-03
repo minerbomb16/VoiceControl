@@ -78,6 +78,7 @@ class MainWindow(QMainWindow):
         self._final_timer = QTimer(self)
         self._final_timer.setSingleShot(True)
         self._final_timer.timeout.connect(self._final_timeout)
+        self._control_worker = None
         self._final_timeout_key: str | None = None
         self._warmup_pending = False
         self._enrollment_purpose: str | None = None
@@ -115,6 +116,7 @@ class MainWindow(QMainWindow):
             + ("voice profile active" if self.profile else "no voice profile"),
             "success",
         )
+        self._start_control()
 
     # -------------------------------------------------------------------- ui
     def _build_ui(self) -> None:
@@ -260,6 +262,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+3"), self, activated=lambda: self._switch_page(2))
         QShortcut(QKeySequence("Ctrl+4"), self, activated=lambda: self._switch_page(3))
         QShortcut(QKeySequence("Escape"), self, activated=self.overlay.hide_now)
+        QShortcut(QKeySequence("Ctrl+Shift+Escape"), self, activated=self.abort_control)
 
     def _switch_page(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
@@ -497,16 +500,74 @@ class MainWindow(QMainWindow):
         self._present_final(key, text, score)
 
     def _handoff_text(self, text: str, segment) -> None:
-        """Extension point for downstream processing.
-
-        The current version deliberately does not store or send the text
-        anywhere; this is where an agent/queue/automation would be plugged in.
-        """
+        """Pass the transcript to voice control when it is enabled."""
         log.info(
             "Text ready for downstream processing (%d characters, %.1f s of speech)",
             len(text),
             getattr(segment, "duration_s", 0.0),
         )
+        if self._control_worker is not None:
+            self._control_worker.submit(text)
+
+    def _start_control(self) -> None:
+        """Create the control worker from the settings, if control is enabled."""
+        settings = self.config.control
+        if not settings.enabled:
+            return
+        try:
+            from ..actions.windows import DesktopUnavailable, WindowsDesktop
+            from ..commands import CommandRouter
+            from ..control_setup import api_key_from_environment, build_model, system_prompt
+            from ..control_tools import build_registry, default_commands
+            from ..control_worker import ControlWorker
+            from .. import paths
+
+            desktop = WindowsDesktop()
+            router = CommandRouter()
+            for spec in default_commands():
+                router.add(spec)
+            model = build_model(
+                local_url=settings.local_url,
+                local_model=settings.local_model,
+                hosted_url=settings.hosted_url,
+                hosted_model=settings.hosted_model,
+                api_key=api_key_from_environment(),
+            )
+            self._control_worker = ControlWorker(
+                build_registry(desktop),
+                router,
+                model,
+                log_path=paths.DATA_DIR / "actions.jsonl",
+                max_steps=settings.max_steps,
+                instructions=system_prompt(),
+            )
+            self._control_worker.finished.connect(self._on_control_result)
+            self._control_worker.start()
+            self.dashboard.log_event("Voice control", "Enabled. Commands are now executed.", "final")
+        except Exception as exc:
+            self._control_worker = None
+            log.exception("Could not start voice control")
+            self.dashboard.log_event("Voice control", f"Could not start: {exc}", "error")
+
+    def _on_control_result(self, source: str, text: str) -> None:
+        """Show what a command or the agent did."""
+        if not text:
+            return
+        kind = "error" if text.startswith("error") else "final"
+        self.dashboard.log_event(
+            "Command" if source == "command" else "Agent", text, kind
+        )
+        if self.config.overlay.enabled:
+            if kind == "error":
+                self.overlay.show_error(text)
+            else:
+                self.overlay.set_detail(text)
+
+    def abort_control(self) -> None:
+        """Stop the agent before its next action."""
+        if self._control_worker is not None:
+            self._control_worker.abort()
+            self.dashboard.log_event("Agent", "Stopped by user", "error")
 
     def _present_final(self, key: str, text: str, score: float | None) -> None:
         self._finalized_keys.add(key)
@@ -1052,6 +1113,8 @@ class MainWindow(QMainWindow):
             if not self._embedding_worker.wait(4000):
                 self._embedding_worker.terminate()
                 self._embedding_worker.wait(1500)
+        if self._control_worker is not None:
+            self._control_worker.shutdown()
         self.transcriber.shutdown()
         self.overlay.hide_now()
         self.overlay.close()

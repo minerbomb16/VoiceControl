@@ -25,6 +25,17 @@ dev = [
     "pytest>=8.0",
 ]
 
+[project.optional-dependencies]
+# Windows only: desktop actions for voice control. Install with:
+#   uv sync --extra control
+control = [
+    "pywinauto>=0.6.8; sys_platform == 'win32'",
+    "pycaw>=20240910; sys_platform == 'win32'",
+    "comtypes>=1.4.8; sys_platform == 'win32'",
+    "mss>=9.0; sys_platform == 'win32'",
+    "Pillow>=10.0; sys_platform == 'win32'",
+]
+
 [tool.uv]
 package = true
 
