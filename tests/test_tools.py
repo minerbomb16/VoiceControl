@@ -81,7 +81,14 @@ def test_registry_call_coerces_json_arguments() -> None:
     def set_volume(level: int) -> int:
         return level
 
+    @registry.register(description="Press keys.")
+    def press_keys(keys: list[str]) -> str:
+        return "+".join(keys)
+
     assert registry.call("set_volume", {"level": "40"}) == 40
+    assert registry.call("press_keys", {"keys": "[\"ctrl\", \"s\"]"}) == "ctrl+s"
+    schema = registry.schemas()[1]["function"]["parameters"]["properties"]["keys"]
+    assert schema == {"type": "array", "items": {"type": "string"}}
 
 
 def test_registry_call_reports_a_failed_tool() -> None:

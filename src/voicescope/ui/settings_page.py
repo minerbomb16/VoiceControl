@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from copy import deepcopy
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
@@ -11,6 +12,7 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QScrollArea,
     QSpinBox,
     QVBoxLayout,
@@ -23,11 +25,17 @@ from . import theme
 from .widgets import Card, SliderField, divider, field_block, make_button
 
 MODEL_CHOICES = (
-    ("tiny", "tiny — fastest (≈75 MB)"),
-    ("base", "base — good balance (≈145 MB)"),
-    ("small", "small — better quality (≈460 MB)"),
-    ("medium", "medium — very good (≈1.5 GB)"),
-    ("large-v3", "large-v3 — best (≈3 GB)"),
+    ("small.en", "small.en — English-only, recommended (≈460 MB)"),
+    ("base.en", "base.en — English-only, fast (≈145 MB)"),
+    ("tiny.en", "tiny.en — English-only, fastest (≈75 MB)"),
+    ("medium.en", "medium.en — English-only, high accuracy (≈1.5 GB)"),
+    ("distil-large-v3", "distil-large-v3 — English-only, very accurate (≈1.5 GB)"),
+    ("large-v3-turbo", "large-v3-turbo — English, best accuracy, slower (≈1.6 GB)"),
+    ("small", "small — multilingual (≈460 MB)"),
+    ("base", "base — multilingual (≈145 MB)"),
+    ("tiny", "tiny — multilingual (≈75 MB)"),
+    ("medium", "medium — multilingual (≈1.5 GB)"),
+    ("large-v3", "large-v3 — multilingual (≈3 GB)"),
 )
 
 LANGUAGE_CHOICES = (
@@ -35,6 +43,14 @@ LANGUAGE_CHOICES = (
     ("pl", "Polish"),
     ("de", "German"),
     ("auto", "Detect automatically"),
+)
+
+PARTIAL_MODEL_CHOICES = (
+    ("tiny.en", "tiny.en — fastest preview"),
+    ("base.en", "base.en — recommended preview"),
+    ("small.en", "small.en — accurate preview, slower"),
+    ("tiny", "tiny — multilingual"),
+    ("base", "base — multilingual"),
 )
 
 COMPUTE_CHOICES = (
@@ -87,6 +103,8 @@ class SettingsPage(QWidget):
     saved = pyqtSignal(object)
     warmupRequested = pyqtSignal(object)
     voicePageRequested = pyqtSignal()
+    controlTestRequested = pyqtSignal()
+    controlAgentTestRequested = pyqtSignal()
     note = pyqtSignal(str)
 
     def __init__(self, config: AppConfig, parent=None) -> None:
@@ -107,8 +125,10 @@ class SettingsPage(QWidget):
         layout.setSpacing(16)
 
         layout.addWidget(self._build_microphone_card())
+        layout.addWidget(self._build_noise_card())
         layout.addWidget(self._build_detection_card())
         layout.addWidget(self._build_transcription_card())
+        layout.addWidget(self._build_control_card())
         layout.addWidget(self._build_output_card())
         layout.addStretch(1)
         scroll.setWidget(content)
@@ -161,6 +181,67 @@ class SettingsPage(QWidget):
             hint="Raise it if speech is too quiet. Too much gain can clip the audio.",
         )
         card.body().addWidget(self.gain)
+        return card
+
+    def _build_noise_card(self) -> Card:
+        card = Card(
+            "Noise filtering",
+            "A gate before the VAD rejects low-level background noise. "
+            "Steady noise is then reduced before speaker checking and transcription.",
+        )
+        self.noise_enabled = QCheckBox("Enable adaptive noise gate and noise reduction")
+        self.noise_enabled.setChecked(self._config.noise.enabled)
+        self.noise_enabled.toggled.connect(self._update_noise_state)
+        card.body().addWidget(self.noise_enabled)
+
+        self.noise_highpass = SliderField(
+            "High-pass filter",
+            0,
+            200,
+            self._config.noise.highpass_hz,
+            step=10,
+            suffix=" Hz",
+            hint="Removes low rumble and handling noise. 80 Hz is a good default.",
+        )
+        self.noise_margin = SliderField(
+            "Gate margin above noise floor",
+            0,
+            15,
+            self._config.noise.gate_margin_db,
+            step=0.5,
+            scale=10,
+            decimals=1,
+            suffix=" dB",
+            hint="Higher values reject more background noise but may clip very quiet speech.",
+        )
+        self.noise_floor = SliderField(
+            "Absolute noise floor",
+            -80,
+            -20,
+            self._config.noise.absolute_floor_dbfs,
+            step=1,
+            suffix=" dBFS",
+            hint="Frames below this level never start a phrase.",
+        )
+        self.noise_strength = SliderField(
+            "Noise reduction strength",
+            0,
+            1,
+            self._config.noise.denoise_strength,
+            step=0.05,
+            scale=100,
+            decimals=0,
+            suffix="%",
+            hint="Spectral reduction applied to the final audio before Whisper.",
+        )
+        card.body().addLayout(
+            _grid(
+                self.noise_highpass,
+                self.noise_margin,
+                self.noise_floor,
+                self.noise_strength,
+            )
+        )
         return card
 
     def _build_detection_card(self) -> Card:
@@ -289,6 +370,7 @@ class SettingsPage(QWidget):
         card.body().addLayout(toggle_row)
 
         self.model_combo = _combo(MODEL_CHOICES, self._config.transcription.model_size)
+        self.model_combo.currentIndexChanged.connect(self._sync_model_language)
         self.language_combo = _combo(
             LANGUAGE_CHOICES, self._config.transcription.language
         )
@@ -297,7 +379,8 @@ class SettingsPage(QWidget):
                 field_block(
                     "Model",
                     self.model_combo,
-                    "Larger model = better quality, slower processing.",
+                    "Larger model = better quality, slower processing. Models ending in "
+                    ".en are English-only and more accurate for English commands.",
                 ),
                 field_block(
                     "Language",
@@ -312,6 +395,9 @@ class SettingsPage(QWidget):
         )
         self.compute_combo = _combo(
             COMPUTE_CHOICES, self._config.transcription.compute_type
+        )
+        self.partial_model_combo = _combo(
+            PARTIAL_MODEL_CHOICES, self._config.transcription.partial_model_size
         )
         self.beam_spin = _spin(
             1, 5, self._config.transcription.beam_size, suffix="", step=1
@@ -329,6 +415,14 @@ class SettingsPage(QWidget):
                 columns=3,
             )
         )
+        card.body().addWidget(
+            field_block(
+                "Live preview model",
+                self.partial_model_combo,
+                "Smaller model for partial text while speaking; the final command "
+                "always uses the model above.",
+            )
+        )
 
         warm_row = QHBoxLayout()
         warm_row.setSpacing(12)
@@ -344,6 +438,113 @@ class SettingsPage(QWidget):
         self.transcription_enabled.toggled.connect(self._update_transcription_state)
         self.live_preview.toggled.connect(self._update_transcription_state)
         return card
+
+    def _build_control_card(self) -> Card:
+        card = Card(
+            "Voice control",
+            "Turn transcripts into actions on the Windows desktop.",
+        )
+        self.control_enabled = QCheckBox("Enable voice control")
+        self.control_enabled.setChecked(self._config.control.enabled)
+        card.body().addWidget(self.control_enabled)
+
+        self.control_status = QLabel("Voice control: not started")
+        self.control_status.setObjectName("Muted")
+        self.control_status.setWordWrap(True)
+        card.body().addWidget(self.control_status)
+
+        self.control_local_url = QLineEdit(self._config.control.local_url)
+        self.control_local_url.setPlaceholderText("http://localhost:11434/v1")
+        self.control_local_url.setFixedHeight(34)
+        self.control_local_model = QLineEdit(self._config.control.local_model)
+        self.control_local_model.setPlaceholderText("e.g. llama3.2")
+        self.control_local_model.setFixedHeight(34)
+        self.control_hosted_url = QLineEdit(self._config.control.hosted_url)
+        self.control_hosted_url.setPlaceholderText("https://openrouter.ai/api/v1")
+        self.control_hosted_url.setFixedHeight(34)
+        self.control_hosted_model = QLineEdit(self._config.control.hosted_model)
+        self.control_hosted_model.setPlaceholderText("e.g. openai/gpt-4o-mini")
+        self.control_hosted_model.setFixedHeight(34)
+        self.control_max_steps = _spin(1, 60, self._config.control.max_steps, "", step=1)
+
+        card.body().addLayout(
+            _grid(
+                field_block(
+                    "Local model URL",
+                    self.control_local_url,
+                    "Ollama's OpenAI-compatible endpoint by default.",
+                ),
+                field_block(
+                    "Local model name",
+                    self.control_local_model,
+                    "Install Ollama and run e.g. `ollama pull llama3.2`. Leave empty "
+                    "to use only the hosted model.",
+                ),
+                field_block(
+                    "Hosted model URL",
+                    self.control_hosted_url,
+                    "Any endpoint that supports OpenAI-style tool calling.",
+                ),
+                field_block(
+                    "Hosted model name",
+                    self.control_hosted_model,
+                    "Leave empty when using only a local model.",
+                ),
+            )
+        )
+        api_key = os.environ.get("VOICESCOPE_API_KEY", "").strip()
+        key_text = (
+            "API key found in VOICESCOPE_API_KEY."
+            if api_key
+            else "VOICESCOPE_API_KEY is not set. For a hosted model, set it before "
+            "launch, for example:  $env:VOICESCOPE_API_KEY=\"your-key\"; uv run voicescope"
+        )
+        self.control_key_status = QLabel(key_text)
+        self.control_key_status.setObjectName("Faint")
+        self.control_key_status.setWordWrap(True)
+        card.body().addWidget(self.control_key_status)
+
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        row.addWidget(
+            field_block(
+                "Max agent steps",
+                self.control_max_steps,
+                "A safety limit for one request.",
+            ),
+            1,
+        )
+        self.control_test_button = make_button("Test backend (list windows)", "default")
+        self.control_test_button.clicked.connect(self.controlTestRequested)
+        self.agent_test_button = make_button("Test agent (model)", "default")
+        self.agent_test_button.clicked.connect(self.controlAgentTestRequested)
+        row.addWidget(self.control_test_button, 0)
+        row.addWidget(self.agent_test_button, 0)
+        card.body().addLayout(row)
+
+        note = QLabel(
+            "Built-in commands (mute, volume, list windows, screenshot, minimize, "
+            "focus, next window, show desktop) work without a model. Opening apps "
+            "and free-form requests use the model, which searches installed apps "
+            "dynamically. Actions run without confirmation; Ctrl+Shift+Esc in the "
+            "app stops the agent."
+        )
+        note.setObjectName("Faint")
+        note.setWordWrap(True)
+        card.body().addWidget(note)
+        return card
+
+    def set_control_status(self, text: str, tone: str = "muted") -> None:
+        colors = {
+            "muted": theme.MUTED,
+            "success": theme.GREEN,
+            "warning": theme.AMBER,
+            "error": theme.RED,
+        }
+        self.control_status.setText(text)
+        self.control_status.setStyleSheet(
+            f"color: {colors.get(tone, theme.MUTED)}; font-size: 12px;"
+        )
 
     def _build_output_card(self) -> Card:
         card = Card("Overlay", "On-screen feedback without stealing focus.")
@@ -414,6 +615,11 @@ class SettingsPage(QWidget):
         self._config = deepcopy(config)
         self.refresh_devices(select=config)
         self.gain.set_value(config.audio.gain_db)
+        self.noise_enabled.setChecked(config.noise.enabled)
+        self.noise_highpass.set_value(config.noise.highpass_hz)
+        self.noise_margin.set_value(config.noise.gate_margin_db)
+        self.noise_floor.set_value(config.noise.absolute_floor_dbfs)
+        self.noise_strength.set_value(config.noise.denoise_strength)
         index = self.engine_combo.findData(config.vad.engine)
         self.engine_combo.setCurrentIndex(max(0, index))
         self.threshold.set_value(config.vad.threshold)
@@ -440,12 +646,23 @@ class SettingsPage(QWidget):
             max(0, self.compute_combo.findData(config.transcription.compute_type))
         )
         self.beam_spin.setValue(config.transcription.beam_size)
+        self.partial_model_combo.setCurrentIndex(
+            max(0, self.partial_model_combo.findData(config.transcription.partial_model_size))
+        )
         self.overlay_enabled.setChecked(config.overlay.enabled)
         self.overlay_transcript.setChecked(config.overlay.show_transcript)
         self.overlay_click.setChecked(config.overlay.click_through)
         self.final_highlight.setValue(config.voice.final_highlight_ms)
+        self.control_enabled.setChecked(config.control.enabled)
+        self.control_local_url.setText(config.control.local_url)
+        self.control_local_model.setText(config.control.local_model)
+        self.control_hosted_url.setText(config.control.hosted_url)
+        self.control_hosted_model.setText(config.control.hosted_model)
+        self.control_max_steps.setValue(config.control.max_steps)
         self._update_energy_state()
+        self._update_noise_state()
         self._update_transcription_state()
+        self._sync_model_language()
 
     def current_config(self) -> AppConfig:
         cfg = deepcopy(self._config)
@@ -459,6 +676,11 @@ class SettingsPage(QWidget):
             cfg.audio.device_index = int(data.get("index", -1))
             cfg.audio.device_name = str(data.get("name", ""))
         cfg.audio.gain_db = self.gain.value()
+        cfg.noise.enabled = self.noise_enabled.isChecked()
+        cfg.noise.highpass_hz = int(round(self.noise_highpass.value()))
+        cfg.noise.gate_margin_db = self.noise_margin.value()
+        cfg.noise.absolute_floor_dbfs = self.noise_floor.value()
+        cfg.noise.denoise_strength = self.noise_strength.value()
         cfg.vad.engine = str(self.engine_combo.currentData() or "silero")
         cfg.vad.threshold = self.threshold.value()
         cfg.vad.end_threshold = min(self.end_threshold.value(), cfg.vad.threshold)
@@ -471,8 +693,11 @@ class SettingsPage(QWidget):
         cfg.vad.energy_threshold_db = self.energy_threshold.value()
         cfg.transcription.enabled = self.transcription_enabled.isChecked()
         cfg.transcription.live_preview = self.live_preview.isChecked()
-        cfg.transcription.model_size = str(self.model_combo.currentData() or "base")
-        cfg.transcription.language = str(self.language_combo.currentData() or "pl")
+        cfg.transcription.model_size = str(self.model_combo.currentData() or "small.en")
+        cfg.transcription.partial_model_size = str(
+            self.partial_model_combo.currentData() or "base.en"
+        )
+        cfg.transcription.language = str(self.language_combo.currentData() or "en")
         cfg.transcription.device = str(self.device_combo_compute.currentData() or "cpu")
         cfg.transcription.compute_type = str(self.compute_combo.currentData() or "int8")
         cfg.transcription.beam_size = self.beam_spin.value()
@@ -480,6 +705,12 @@ class SettingsPage(QWidget):
         cfg.overlay.show_transcript = self.overlay_transcript.isChecked()
         cfg.overlay.click_through = self.overlay_click.isChecked()
         cfg.voice.final_highlight_ms = self.final_highlight.value()
+        cfg.control.enabled = self.control_enabled.isChecked()
+        cfg.control.local_url = self.control_local_url.text().strip()
+        cfg.control.local_model = self.control_local_model.text().strip()
+        cfg.control.hosted_url = self.control_hosted_url.text().strip()
+        cfg.control.hosted_model = self.control_hosted_model.text().strip()
+        cfg.control.max_steps = self.control_max_steps.value()
         cfg.normalize()
         return cfg
 
@@ -594,6 +825,7 @@ class SettingsPage(QWidget):
     def _reset_all(self) -> None:
         self.load_config(AppConfig())
         self._config = AppConfig()
+        self.set_control_status("Voice control: not started")
         self.footer_hint.setText("Defaults restored — click Save settings.")
         self.footer_hint.setStyleSheet(f"color: {theme.AMBER};")
 
@@ -608,20 +840,41 @@ class SettingsPage(QWidget):
             "" if energy else "This parameter is only used by the energy detector."
         )
 
+    def _update_noise_state(self) -> None:
+        enabled = self.noise_enabled.isChecked()
+        for widget in (
+            self.noise_highpass,
+            self.noise_margin,
+            self.noise_floor,
+            self.noise_strength,
+        ):
+            widget.setEnabled(enabled)
+
     def _update_transcription_state(self) -> None:
         enabled = self.transcription_enabled.isChecked()
+        english_only = str(self.model_combo.currentData() or "").endswith(".en")
         for widget in (
             self.live_preview,
             self.model_combo,
             self.language_combo,
             self.device_combo_compute,
             self.compute_combo,
+            self.partial_model_combo,
             self.beam_spin,
             self.warmup_button,
         ):
             widget.setEnabled(enabled)
         self.live_preview.setEnabled(enabled)
+        self.language_combo.setEnabled(enabled and not english_only)
         if not enabled:
             self.model_status.setText("Transcription is disabled.")
         elif self.model_status.text().startswith("Transcription is disabled"):
             self.model_status.setText("Model not loaded")
+
+    def _sync_model_language(self) -> None:
+        english_only = str(self.model_combo.currentData() or "").endswith(".en")
+        if english_only:
+            index = self.language_combo.findData("en")
+            if index >= 0:
+                self.language_combo.setCurrentIndex(index)
+        self._update_transcription_state()

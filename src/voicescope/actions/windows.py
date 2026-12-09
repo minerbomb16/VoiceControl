@@ -11,8 +11,10 @@ accessibility tree, ``Pillow`` and ``mss`` for screenshots.
 
 from __future__ import annotations
 
+import difflib
 import logging
-import subprocess
+import os
+import re
 import sys
 import time
 from typing import Any
@@ -45,6 +47,11 @@ class WindowsDesktop:
             )
         self._volume: Any = None
 
+    def check_dependencies(self) -> None:
+        """Fail early with a clear message when an action package is missing."""
+        for module in ("pywinauto", "pywinauto.keyboard", "pycaw.pycaw", "mss", "PIL.Image"):
+            _require(module)
+
     # ------------------------------------------------------------- audio
     def _endpoint(self) -> Any:
         if self._volume is None:
@@ -53,9 +60,11 @@ class WindowsDesktop:
         return self._volume
 
     def set_volume(self, level: int) -> None:
-        """Set the master volume. ``level`` is a percentage from 0 to 100."""
+        """Set the master volume (percentage) and make sure sound is unmuted."""
         endpoint = self._endpoint()
         endpoint.SetMasterVolumeLevelScalar(float(level) / 100.0, None)
+        # Changing the volume while muted otherwise looks like a no-op.
+        endpoint.SetMute(False, None)
 
     def get_volume(self) -> int:
         """Return the master volume as a percentage from 0 to 100."""
@@ -79,13 +88,90 @@ class WindowsDesktop:
         send_keys(key_string, pause=0.02)
 
     # --------------------------------------------------------- programs
-    def launch(self, name: str) -> None:
-        """Start a program by name, as if typed into the Start menu."""
-        subprocess.Popen(["cmd", "/c", "start", "", name], shell=False)
+    def launch(self, name: str) -> str:
+        """Focus an already-running app, otherwise start it."""
+        from .apps import launch_application
+
+        _entry, candidates = self._matching_windows(name)
+        if candidates:
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            _score, window, title = candidates[0]
+            try:
+                try:
+                    window.restore()
+                except Exception:
+                    pass
+                window.set_focus()
+                log.info("Focused existing application window: %s", title)
+                return _entry.display if _entry else name
+            except Exception as exc:
+                log.warning("Could not focus existing window %r: %s", title, exc)
+                # Do not open a second instance just because focusing failed.
+                return _entry.display if _entry else name
+        target = launch_application(name)
+        return target.display
 
     # ----------------------------------------------------------- windows
     def _desktop(self) -> Any:
         return _require("pywinauto").Desktop(backend="uia")
+
+    def _matching_windows(
+        self, name: str
+    ) -> tuple[Any | None, list[tuple[float, Any, str]]]:
+        """Return windows that appear to belong to the named application."""
+        from .apps import AppNotFoundError, normalize_app_name, resolve_application
+
+        try:
+            entry = resolve_application(name)
+            wanted = {normalize_app_name(name), normalize_app_name(entry.name)}
+        except AppNotFoundError:
+            # Portable apps may be running without being registered in the
+            # catalog; still try to match their windows.
+            entry = None
+            wanted = {normalize_app_name(name)}
+        wanted = {item.replace(" ", "") for item in wanted if item}
+        try:
+            import psutil
+        except ImportError:
+            psutil = None
+
+        own_pid = os.getpid()
+        candidates: list[tuple[float, Any, str]] = []
+        for window in self._desktop().windows(visible_only=True):
+            try:
+                pid = int(window.process_id())
+                if pid == own_pid:
+                    continue
+                title = window.window_text()
+                process_name = ""
+                if psutil is not None:
+                    try:
+                        process_name = psutil.Process(pid).name().lower()
+                    except Exception:
+                        process_name = ""
+            except Exception:
+                continue
+            compact_title = re.sub(r"[^a-z0-9]", "", title.lower())
+            compact_process = re.sub(r"[^a-z0-9]", "", process_name)
+            score = 0.0
+            for item in wanted:
+                if not item:
+                    continue
+                if item == compact_title or item == compact_process:
+                    score = max(score, 1.0)
+                elif item in compact_title or item in compact_process:
+                    score = max(score, 0.9)
+                elif compact_title and compact_title in item:
+                    score = max(score, 0.82)
+                else:
+                    score = max(
+                        score,
+                        difflib.SequenceMatcher(None, item, compact_title).ratio(),
+                        difflib.SequenceMatcher(None, item, compact_process).ratio(),
+                    )
+            if score >= 0.74:
+                candidates.append((score, window, title))
+        return entry, candidates
 
     def list_windows(self) -> list[dict[str, str]]:
         """Return the title and class of every visible top-level window."""
@@ -118,6 +204,27 @@ class WindowsDesktop:
         name = window.window_text()
         window.close()
         return name
+
+    def close_application(self, name: str) -> str:
+        """Close all visible windows that belong to an installed application."""
+        from .apps import AppNotFoundError
+
+        entry, candidates = self._matching_windows(name)
+        if not candidates:
+            raise AppNotFoundError(
+                f"'{name}' is not running (no matching visible window was found)."
+            )
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        closed: list[str] = []
+        for _score, window, title in candidates:
+            try:
+                window.close()
+                closed.append(title or (entry.name if entry else name))
+            except Exception as exc:
+                log.warning("Could not close window %r: %s", title, exc)
+        if not closed:
+            raise AppNotFoundError(f"Could not close '{name}'.")
+        return ", ".join(closed)
 
     # ------------------------------------------------- accessibility tree
     def read_controls(self, title: str, limit: int = 200) -> list[dict[str, str]]:

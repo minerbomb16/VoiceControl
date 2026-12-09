@@ -17,8 +17,9 @@ from typing import Any
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from ..config import AudioConfig, VadConfig
+from ..config import AudioConfig, NoiseConfig, VadConfig
 from .dsp import LinearResampler, db_to_gain, peak_dbfs, rms_dbfs, to_mono
+from .noise_filter import NoiseFilter
 from .segmenter import SegmenterParams, SpeechSegmenter
 from .speaker import (
     SpeakerEmbedder,
@@ -71,6 +72,7 @@ class AudioEngine(QThread):
         audio: AudioConfig,
         vad: VadConfig,
         *,
+        noise: NoiseConfig | None = None,
         mode: str = "listen",
         enroll_seconds: float = 6.0,
         voice_profile: np.ndarray | None = None,
@@ -85,6 +87,11 @@ class AudioEngine(QThread):
         self.audio_config = audio
         self.vad_config = vad
         self.mode = mode
+        self._noise = (
+            NoiseFilter(noise)
+            if mode == "listen" and noise is not None and noise.enabled
+            else None
+        )
         self.enroll_seconds = float(enroll_seconds)
         self.voice_profile = (
             np.asarray(voice_profile, dtype=np.float32)
@@ -243,6 +250,8 @@ class AudioEngine(QThread):
         if self.mode == "listen":
             vad_model, segmenter = self._build_vad()
             self._prepare_speaker()
+            if self._noise is not None:
+                self.status.emit(self._noise.describe())
             self.stateChanged.emit("listening")
         else:
             self.stateChanged.emit("recording")
@@ -286,9 +295,27 @@ class AudioEngine(QThread):
                         continue
 
                     assert vad_model is not None and segmenter is not None
-                    probability = vad_model.process(frame)
-                    update = segmenter.process(frame, probability)
-                    self.level.emit(rms_dbfs(frame), peak_dbfs(frame), probability)
+                    filtered = frame
+                    noise_info = None
+                    if self._noise is not None:
+                        noise_info = self._noise.process(
+                            frame, speech_active=segmenter.in_speech
+                        )
+                        filtered = noise_info.audio
+                    probability = vad_model.process(filtered)
+                    # This is the extra layer before the VAD: a frame that is
+                    # clearly below the adaptive noise gate cannot open a new
+                    # phrase, even if the neural VAD is unsure.
+                    if (
+                        noise_info is not None
+                        and noise_info.noise_like
+                        and not segmenter.in_speech
+                    ):
+                        probability = min(probability, 0.02)
+                    update = segmenter.process(filtered, probability)
+                    self.level.emit(
+                        rms_dbfs(filtered), peak_dbfs(filtered), probability
+                    )
                     if update.started:
                         self._start_live_segment()
                     if update.discarded_ms:
@@ -438,11 +465,24 @@ class AudioEngine(QThread):
             return
         if duration >= state.next_partial_s:
             audio = segmenter.active_audio()
+            if self._noise is not None:
+                audio = self._noise.denoise(audio)
             state.seq += 1
             self.partialAudio.emit(state.key, state.seq, audio)
             state.next_partial_s = duration + self.partial_interval_s
 
     def _finish_live_segment(self, segment) -> None:
+        if self._noise is not None and segment is not None:
+            quality = self._noise.segment_quality(segment.audio)
+            if not quality.ok:
+                self.status.emit(
+                    "Ignored a low-quality fragment "
+                    f"(SNR {quality.snr_db:.1f} dB, speech {quality.speech_ratio:.0%})."
+                )
+                self._live = None
+                self.stateChanged.emit("listening")
+                return
+            segment.audio = self._noise.denoise(segment.audio)
         state = self._live
         if state is None:
             self.segmentReady.emit(segment)

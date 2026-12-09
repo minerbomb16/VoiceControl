@@ -10,6 +10,8 @@ from voicescope.config import AppConfig
 def test_defaults_are_sane() -> None:
     config = AppConfig()
     assert config.audio.sample_rate == 16_000
+    assert config.noise.enabled is True
+    assert config.noise.highpass_hz > 0
     assert config.vad.engine == "silero"
     assert config.vad.end_threshold <= config.vad.threshold
     assert config.transcription.language == "en"
@@ -17,6 +19,7 @@ def test_defaults_are_sane() -> None:
     assert config.voice.enabled is False
     assert 0.2 <= config.voice.threshold <= 0.9
     assert config.overlay.enabled is True
+    assert config.control.enabled is True
 
 
 def test_invalid_values_are_clamped() -> None:
@@ -44,6 +47,12 @@ def test_invalid_values_are_clamped() -> None:
                 "final_highlight_ms": 10,
             },
             "audio": {"gain_db": 500},
+            "noise": {
+                "highpass_hz": 999,
+                "gate_margin_db": -4,
+                "absolute_floor_dbfs": -100,
+                "denoise_strength": 4,
+            },
         }
     )
     assert config.vad.engine == "silero"
@@ -52,12 +61,16 @@ def test_invalid_values_are_clamped() -> None:
     assert config.vad.min_speech_ms >= 64
     assert 0 <= config.vad.pre_roll_ms <= 2_000
     assert config.vad.max_segment_ms > config.vad.min_segment_ms
-    assert config.transcription.model_size == "base"
+    assert config.transcription.model_size == "small.en"
     assert config.transcription.language == "en"
     assert config.transcription.device == "cpu"
     assert config.transcription.compute_type == "int8"
     assert config.transcription.partial_interval_ms >= 300
     assert -24 <= config.audio.gain_db <= 24
+    assert 0 <= config.noise.highpass_hz <= 300
+    assert 0 <= config.noise.gate_margin_db <= 20
+    assert -80 <= config.noise.absolute_floor_dbfs <= -20
+    assert 0 <= config.noise.denoise_strength <= 1
     assert config.voice.threshold <= 0.9
     assert config.voice.enrollment_seconds >= 3.0
     assert config.voice.final_highlight_ms >= 500

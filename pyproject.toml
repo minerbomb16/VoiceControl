@@ -11,6 +11,12 @@ dependencies = [
     "PyQt6>=6.6",
     "faster-whisper>=1.0",
     "kaldi-native-fbank>=1.23.3",
+    "pywinauto>=0.6.8; sys_platform == 'win32'",
+    "pycaw>=20240910; sys_platform == 'win32'",
+    "comtypes>=1.4.8; sys_platform == 'win32'",
+    "mss>=9.0; sys_platform == 'win32'",
+    "Pillow>=10.0; sys_platform == 'win32'",
+    "psutil>=5.9; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -23,17 +29,6 @@ build-backend = "hatchling.build"
 [dependency-groups]
 dev = [
     "pytest>=8.0",
-]
-
-[project.optional-dependencies]
-# Windows only: desktop actions for voice control. Install with:
-#   uv sync --extra control
-control = [
-    "pywinauto>=0.6.8; sys_platform == 'win32'",
-    "pycaw>=20240910; sys_platform == 'win32'",
-    "comtypes>=1.4.8; sys_platform == 'win32'",
-    "mss>=9.0; sys_platform == 'win32'",
-    "Pillow>=10.0; sys_platform == 'win32'",
 ]
 
 [tool.uv]

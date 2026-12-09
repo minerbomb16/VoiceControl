@@ -78,7 +78,10 @@ def test_agent_reports_a_failed_tool_back_to_the_model() -> None:
 
 def test_agent_stops_at_the_step_limit() -> None:
     calls: list[str] = []
-    model = ScriptedModel([{"tool": "screenshot", "arguments": {}}] * 10)
+    model = ScriptedModel([
+        {"tool": "launch", "arguments": {"name": f"app_{index}"}}
+        for index in range(10)
+    ])
 
     result = run_agent("look around", _registry(calls), model, max_steps=3)
 

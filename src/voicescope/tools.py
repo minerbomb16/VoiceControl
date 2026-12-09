@@ -22,6 +22,16 @@ def _argument_type(annotation: Any) -> str:
     return _TYPES.get(annotation, "string")
 
 
+def _argument_schema(annotation: Any) -> dict[str, Any]:
+    """Describe a tool argument for the JSON schema sent to the model."""
+    origin = getattr(annotation, "__origin__", None)
+    if origin in (list, tuple):
+        args = getattr(annotation, "__args__", ())
+        item = args[0] if args else str
+        return {"type": "array", "items": {"type": _argument_type(item)}}
+    return {"type": _argument_type(annotation)}
+
+
 def _required(argument: inspect.Parameter) -> bool:
     return argument.default is inspect.Parameter.empty
 
@@ -64,7 +74,7 @@ def _schema(func: Callable[..., Any]) -> dict[str, Any]:
         ):
             continue
         annotation = hints.get(name, str)
-        properties[name] = {"type": _argument_type(annotation)}
+        properties[name] = _argument_schema(annotation)
         if _required(parameter):
             required.append(name)
     return {"type": "object", "required": required, "properties": properties}
@@ -133,4 +143,10 @@ def _coerce(value: Any, spec: dict[str, Any]) -> Any:
         return float(value)
     if expected == "boolean" and isinstance(value, str):
         return value.strip().lower() in {"true", "1", "yes"}
+    if expected == "array" and isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return value
+        return parsed if isinstance(parsed, list) else value
     return value

@@ -42,3 +42,27 @@ def test_path_priority_direct_then_accessibility_then_coordinates(
 
 def test_direct_interface_wins_even_when_the_others_are_available() -> None:
     assert choose_path(direct=True, accessibility=True) == "direct"
+
+
+def test_setting_volume_also_unmutes_the_sound() -> None:
+    """Otherwise a volume command appears to do nothing while muted."""
+    from voicescope.actions.windows import WindowsDesktop
+
+    class Endpoint:
+        def __init__(self) -> None:
+            self.scalar = 0.0
+            self.muted = True
+
+        def SetMasterVolumeLevelScalar(self, scalar, _context) -> None:
+            self.scalar = scalar
+
+        def SetMute(self, muted, _context) -> None:
+            self.muted = muted
+
+    desktop = object.__new__(WindowsDesktop)
+    desktop._volume = Endpoint()
+
+    desktop.set_volume(50)
+
+    assert desktop._volume.scalar == 0.5
+    assert desktop._volume.muted is False

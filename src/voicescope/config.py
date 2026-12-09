@@ -12,7 +12,11 @@ from . import paths
 
 log = logging.getLogger(__name__)
 
-WHISPER_MODELS = ("tiny", "base", "small", "medium", "large-v3")
+WHISPER_MODELS = (
+    "tiny.en", "base.en", "small.en", "medium.en",
+    "distil-large-v3", "large-v3-turbo",
+    "tiny", "base", "small", "medium", "large-v3",
+)
 LANGUAGES = {
     "en": "English",
     "pl": "Polish",
@@ -35,6 +39,19 @@ class AudioConfig:
     def block_samples(self) -> int:
         # Silero VAD v5 expects 512-sample frames at 16 kHz (32 ms).
         return 512
+
+
+@dataclass
+class NoiseConfig:
+    """Noise gate and noise-reduction settings applied before the VAD."""
+
+    enabled: bool = True
+    highpass_hz: int = 80
+    gate_margin_db: float = 6.0
+    absolute_floor_dbfs: float = -52.0
+    denoise_strength: float = 0.65
+    min_segment_snr_db: float = 8.0
+    flatness_threshold: float = 0.72
 
 
 @dataclass
@@ -70,13 +87,18 @@ class TranscriptionConfig:
     """Whisper settings (faster-whisper backend)."""
 
     enabled: bool = True
-    model_size: str = "base"
+    model_size: str = "small.en"
+    partial_model_size: str = "base.en"
     language: str = "en"
     device: str = "cpu"  # "cpu" | "cuda"
     compute_type: str = "int8"
-    beam_size: int = 1
+    beam_size: int = 5
     live_preview: bool = True
     partial_interval_ms: int = 700
+    hotwords: str = (
+        "set volume, mute, unmute, open, close, calculator, notepad, "
+        "Chrome, browser, screenshot"
+    )
 
     @property
     def model_label(self) -> str:
@@ -111,7 +133,7 @@ class ControlConfig:
     here: it is read from the ``VOICESCOPE_API_KEY`` environment variable.
     """
 
-    enabled: bool = False
+    enabled: bool = True
     prefer_local: bool = True
     local_url: str = "http://localhost:11434/v1"
     local_model: str = ""
@@ -123,6 +145,7 @@ class ControlConfig:
 @dataclass
 class AppConfig:
     audio: AudioConfig = field(default_factory=AudioConfig)
+    noise: NoiseConfig = field(default_factory=NoiseConfig)
     vad: VadConfig = field(default_factory=VadConfig)
     transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
     voice: VoiceFilterConfig = field(default_factory=VoiceFilterConfig)
@@ -149,6 +172,7 @@ class AppConfig:
         cfg = cls()
         sections = {
             "audio": (cfg.audio, AudioConfig),
+            "noise": (cfg.noise, NoiseConfig),
             "vad": (cfg.vad, VadConfig),
             "transcription": (cfg.transcription, TranscriptionConfig),
             "voice": (cfg.voice, VoiceFilterConfig),
@@ -186,6 +210,21 @@ class AppConfig:
         audio.sample_rate = 16_000
         audio.gain_db = _clamp(float(audio.gain_db), -24.0, 24.0)
 
+        noise = self.noise
+        noise.enabled = bool(noise.enabled)
+        noise.highpass_hz = int(_clamp(noise.highpass_hz, 0, 300))
+        noise.gate_margin_db = _clamp(float(noise.gate_margin_db), 0.0, 20.0)
+        noise.absolute_floor_dbfs = _clamp(
+            float(noise.absolute_floor_dbfs), -80.0, -20.0
+        )
+        noise.denoise_strength = _clamp(float(noise.denoise_strength), 0.0, 1.0)
+        noise.min_segment_snr_db = _clamp(
+            float(noise.min_segment_snr_db), 0.0, 20.0
+        )
+        noise.flatness_threshold = _clamp(
+            float(noise.flatness_threshold), 0.3, 1.0
+        )
+
         vad = self.vad
         if vad.engine not in {"silero", "energy"}:
             vad.engine = "silero"
@@ -203,9 +242,15 @@ class AppConfig:
 
         tr = self.transcription
         if tr.model_size not in WHISPER_MODELS:
-            tr.model_size = "base"
+            tr.model_size = "small.en"
+        if tr.partial_model_size not in WHISPER_MODELS:
+            tr.partial_model_size = "base.en"
         if tr.language not in LANGUAGES:
             tr.language = "en"
+        if tr.model_size.endswith(".en"):
+            tr.language = "en"
+        if tr.partial_model_size.endswith(".en") and tr.language != "en":
+            tr.partial_model_size = tr.partial_model_size[:-3]
         if tr.device not in {"cpu", "cuda"}:
             tr.device = "cpu"
         if tr.compute_type not in {"int8", "int8_float16", "float16", "float32"}:
@@ -214,6 +259,7 @@ class AppConfig:
             tr.compute_type = "int8"
         tr.beam_size = int(_clamp(tr.beam_size, 1, 5))
         tr.partial_interval_ms = int(_clamp(tr.partial_interval_ms, 300, 1_500))
+        tr.hotwords = str(tr.hotwords or "").strip()[:500]
 
         voice = self.voice
         voice.threshold = _clamp(float(voice.threshold), 0.20, 0.90)

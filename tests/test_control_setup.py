@@ -37,16 +37,12 @@ def test_local_model_is_skipped_when_no_name_is_set() -> None:
     assert names == ["vendor/model"]
 
 
-def test_no_model_at_all_raises_a_clear_error() -> None:
-    try:
-        build_model(
-            local_url="http://localhost:11434/v1", local_model="",
-            hosted_url="https://example.invalid/v1", hosted_model="", api_key="",
-        )
-    except ModelUnavailable as exc:
-        assert "No model" in str(exc)
-    else:
-        raise AssertionError("expected ModelUnavailable")
+def test_no_model_at_all_returns_none() -> None:
+    model = build_model(
+        local_url="http://localhost:11434/v1", local_model="",
+        hosted_url="https://example.invalid/v1", hosted_model="", api_key="",
+    )
+    assert model is None
 
 
 def test_api_key_is_sent_only_to_the_hosted_endpoint() -> None:

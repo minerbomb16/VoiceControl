@@ -54,6 +54,8 @@ class LiveTranscriptionService(QThread):
         self._shutdown = False
         self._model = None
         self._model_key: tuple[str, str, str] | None = None
+        self._partial_model = None
+        self._partial_model_key: tuple[str, str, str] | None = None
         self._model_label = ""
 
     # ------------------------------------------------------------------ api
@@ -94,7 +96,11 @@ class LiveTranscriptionService(QThread):
             if key in self._finalized_keys:
                 return
             self._finalized_keys.add(key)
-            self._partials.pop(key, None)
+            # Drop previews for all utterances; the final transcript is what
+            # matters and stale partials only delay the queue.
+            self._partials.clear()
+            while len(self._finals) >= 3:
+                self._finals.popleft()
             self._finals.append(
                 _Job(
                     key=key,
@@ -106,6 +112,14 @@ class LiveTranscriptionService(QThread):
                 )
             )
             self._condition.notify()
+
+    def reset_queue(self) -> None:
+        """Discard queued work when a new listening session starts."""
+        with self._condition:
+            self._partials.clear()
+            self._finals.clear()
+            self._warmups.clear()
+            self._finalized_keys.clear()
 
     def cancel(self, key: str) -> None:
         with self._condition:
@@ -151,6 +165,7 @@ class LiveTranscriptionService(QThread):
             if warmup is not None:
                 try:
                     self._ensure_model(warmup)
+                    self._ensure_partial_model(warmup)
                     self.modelReady.emit(self._model_label)
                 except Exception as exc:
                     log.exception("Could not load the Whisper model")
@@ -227,13 +242,73 @@ class LiveTranscriptionService(QThread):
         self.modelReady.emit(self._model_label)
         return model
 
+    def _ensure_partial_model(self, config: TranscriptionConfig):
+        """Load a smaller model for live previews; finals use the main model."""
+        if config.partial_model_size == config.model_size:
+            return self._ensure_model(config)
+        key = (
+            config.partial_model_size,
+            config.device,
+            config.compute_type,
+        )
+        if self._partial_model is not None and self._partial_model_key == key:
+            return self._partial_model
+        try:
+            from faster_whisper import WhisperModel
+        except ImportError as exc:
+            raise RuntimeError(
+                "faster-whisper is not installed. Run `uv sync` in the project directory."
+            ) from exc
+
+        download_root = paths.MODELS_DIR / "whisper"
+        download_root.mkdir(parents=True, exist_ok=True)
+        self.status.emit(
+            f"Loading live preview model “{config.partial_model_size}” "
+            f"({config.device.upper()}, {config.compute_type})…"
+        )
+        try:
+            model = WhisperModel(
+                config.partial_model_size,
+                device=config.device,
+                compute_type=config.compute_type,
+                download_root=str(download_root),
+                cpu_threads=0,
+                num_workers=1,
+            )
+        except Exception:
+            if config.device != "cpu":
+                self.status.emit(
+                    "Could not start the live model on GPU — switching to CPU."
+                )
+                model = WhisperModel(
+                    config.partial_model_size,
+                    device="cpu",
+                    compute_type="int8",
+                    download_root=str(download_root),
+                    cpu_threads=0,
+                    num_workers=1,
+                )
+                key = (config.partial_model_size, "cpu", "int8")
+            else:
+                raise
+        self._partial_model = model
+        self._partial_model_key = key
+        self.status.emit(
+            f"Live preview ready: Whisper {config.partial_model_size}"
+        )
+        return model
+
     def _transcribe(self, job: _Job, *, partial: bool) -> None:
         assert job.audio is not None
         if job.audio.size < int(0.15 * job.sample_rate):
             if job.final:
                 self.final.emit(job.key, "")
             return
-        model = self._ensure_model(job.config)
+        model = (
+            self._ensure_partial_model(job.config)
+            if partial
+            else self._ensure_model(job.config)
+        )
         audio = job.audio
         if job.sample_rate != 16_000:
             target = max(1, int(audio.size * 16_000 / job.sample_rate))
@@ -253,6 +328,7 @@ class LiveTranscriptionService(QThread):
             vad_filter=False,
             condition_on_previous_text=False,
             without_timestamps=True,
+            hotwords=job.config.hotwords or None,
         )
         text = " ".join(segment.text.strip() for segment in segments).strip()
         if partial:
@@ -268,12 +344,14 @@ def _snapshot(config: TranscriptionConfig) -> TranscriptionConfig:
     return TranscriptionConfig(
         enabled=config.enabled,
         model_size=config.model_size,
+        partial_model_size=config.partial_model_size,
         language=config.language,
         device=config.device,
         compute_type=config.compute_type,
         beam_size=config.beam_size,
         live_preview=config.live_preview,
         partial_interval_ms=config.partial_interval_ms,
+        hotwords=config.hotwords,
     )
 
 

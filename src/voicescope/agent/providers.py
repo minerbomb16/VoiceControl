@@ -77,6 +77,27 @@ class OpenAICompatibleModel:
         return {"role": "tool", "tool_call_id": response.get("call_id", ""), "content": content}
 
     @staticmethod
+    def assistant_message(response: dict[str, Any]) -> dict[str, Any]:
+        """Build the assistant message that announced a tool call.
+
+        OpenAI-compatible APIs require this message before the matching
+        ``tool`` result. Without it the next request is rejected.
+        """
+        call_id = response.get("call_id") or "call_0"
+        return {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": response.get("tool", ""),
+                    "arguments": json.dumps(response.get("arguments") or {}),
+                },
+            }],
+        }
+
+    @staticmethod
     def prepare_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Turn a tool result that points to an image into an image message.
 
@@ -162,3 +183,7 @@ class ProviderChain:
     @staticmethod
     def tool_message(response: dict[str, Any], content: str) -> dict[str, str]:
         return {"role": "tool", "tool_call_id": response.get("call_id", ""), "content": content}
+
+    @staticmethod
+    def assistant_message(response: dict[str, Any]) -> dict[str, Any]:
+        return OpenAICompatibleModel.assistant_message(response)

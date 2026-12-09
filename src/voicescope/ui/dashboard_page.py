@@ -31,6 +31,7 @@ from .widgets import (
     Banner,
     Card,
     LevelMeter,
+    Spinner,
     WaveformView,
     chip,
     divider,
@@ -98,6 +99,9 @@ class DashboardPage(QWidget):
         self._rejection_timer = QTimer(self)
         self._rejection_timer.setSingleShot(True)
         self._rejection_timer.timeout.connect(self._clear_rejection_message)
+        self._activity_timer = QTimer(self)
+        self._activity_timer.setSingleShot(True)
+        self._activity_timer.timeout.connect(self._clear_control_activity)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -183,12 +187,14 @@ class DashboardPage(QWidget):
         self.level_value.setObjectName("Value")
         self.gain_chip = chip("gain 0 dB")
         self.voice_chip = chip("no voice profile")
+        self.control_chip = chip("voice control off")
         self.threshold_chip = chip("VAD threshold 0.50", accent=True)
         level_header.addWidget(level_title)
         level_header.addWidget(self.level_value)
         level_header.addStretch(1)
         level_header.addWidget(self.gain_chip)
         level_header.addWidget(self.voice_chip)
+        level_header.addWidget(self.control_chip)
         level_header.addWidget(self.threshold_chip)
         layout.addLayout(level_header)
 
@@ -283,6 +289,23 @@ class DashboardPage(QWidget):
         manage.clicked.connect(self.voiceProfileRequested)
         session.body().addWidget(manage)
         session.body().addWidget(divider())
+        self.control_status = QLabel("Voice control: off")
+        self.control_status.setObjectName("Muted")
+        self.control_status.setWordWrap(True)
+        session.body().addWidget(self.control_status)
+
+        self.control_activity_row = QWidget()
+        activity_layout = QHBoxLayout(self.control_activity_row)
+        activity_layout.setContentsMargins(0, 0, 0, 0)
+        activity_layout.setSpacing(8)
+        self.control_spinner = Spinner(18)
+        self.control_activity = QLabel("")
+        self.control_activity.setWordWrap(True)
+        activity_layout.addWidget(self.control_spinner)
+        activity_layout.addWidget(self.control_activity, 1)
+        self.control_activity_row.setVisible(False)
+        session.body().addWidget(self.control_activity_row)
+
         self.last_score_label = QLabel("Last match: —")
         self.last_score_label.setObjectName("Faint")
         session.body().addWidget(self.last_score_label)
@@ -393,6 +416,63 @@ class DashboardPage(QWidget):
             )
         self.voice_chip.style().unpolish(self.voice_chip)
         self.voice_chip.style().polish(self.voice_chip)
+
+    def set_control_status(self, text: str, tone: str = "muted") -> None:
+        colors = {
+            "muted": theme.FAINT,
+            "success": theme.GREEN,
+            "warning": theme.AMBER,
+            "error": theme.RED,
+        }
+        self.control_status.setText(text)
+        self.control_status.setStyleSheet(
+            f"color: {colors.get(tone, theme.MUTED)}; font-size: 11.5px;"
+        )
+        chip_text = "voice control: off"
+        if "ready" in text.lower():
+            chip_text = "voice control: ready"
+        elif "commands only" in text.lower():
+            chip_text = "voice control: commands"
+        elif "error" in text.lower() or "could not" in text.lower():
+            chip_text = "voice control: error"
+        self.control_chip.setText(chip_text)
+        self.control_chip.setObjectName(
+            "ChipAccent" if tone == "success" else "Chip"
+        )
+        self.control_chip.style().unpolish(self.control_chip)
+        self.control_chip.style().polish(self.control_chip)
+
+    def set_control_activity(
+        self,
+        text: str,
+        tone: str = "muted",
+        *,
+        busy: bool = False,
+        auto_hide_ms: int = 8000,
+    ) -> None:
+        colors = {
+            "muted": theme.MUTED,
+            "success": theme.GREEN,
+            "warning": theme.AMBER,
+            "error": theme.RED,
+        }
+        self._activity_timer.stop()
+        if not text:
+            self._clear_control_activity()
+            return
+        self.control_activity_row.setVisible(True)
+        self.control_spinner.set_running(busy)
+        self.control_activity.setText(text)
+        self.control_activity.setStyleSheet(
+            f"color: {colors.get(tone, theme.MUTED)}; font-size: 12px; font-weight: 500;"
+        )
+        if not busy and auto_hide_ms:
+            self._activity_timer.start(auto_hide_ms)
+
+    def _clear_control_activity(self) -> None:
+        self.control_spinner.set_running(False)
+        self.control_activity.clear()
+        self.control_activity_row.setVisible(False)
 
     def set_live_status(self, text: str, tone: str = "muted") -> None:
         colors = {

@@ -56,10 +56,11 @@ class CommandRouter:
 
 def _convert(value: str, declared: Any) -> Any:
     """Convert a captured phrase parameter to its declared type."""
+    cleaned = value.strip().replace("%", "").replace(",", "")
     if declared is int:
-        return int(float(value))
+        return int(float(cleaned))
     if declared is float:
-        return float(value)
+        return float(cleaned)
     return value
 
 

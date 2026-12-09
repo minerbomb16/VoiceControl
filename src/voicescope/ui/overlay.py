@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 
 from ..config import OverlayConfig
 from . import theme
-from .widgets import WaveformView
+from .widgets import Spinner, WaveformView
 
 _STATE_COLORS = {
     "listening": theme.ACCENT_BRIGHT,
@@ -144,9 +144,18 @@ class OverlayWindow(QWidget):
         line_layout.addWidget(self._result_line)
         line_layout.addStretch(1)
 
+        spinner_holder = QWidget()
+        spinner_layout = QHBoxLayout(spinner_holder)
+        spinner_layout.setContentsMargins(10, 0, 10, 0)
+        spinner_layout.addStretch(1)
+        self._spinner = Spinner(26)
+        spinner_layout.addWidget(self._spinner)
+        spinner_layout.addStretch(1)
+
         visual_layout.addWidget(self._wave)
         visual_layout.addWidget(progress_holder)
         visual_layout.addWidget(line_holder)
+        visual_layout.addWidget(spinner_holder)
         self._visual_stack = visual_layout
         self._visual.setFixedHeight(46)
         layout.addWidget(self._visual)
@@ -181,6 +190,7 @@ class OverlayWindow(QWidget):
             return
         self._set_state("listening", "Listening", "Speak to your microphone")
         self._visual_stack.setCurrentIndex(0)
+        self._spinner.set_running(False)
         self._wave.set_active(True)
         self._set_text("")
         self._set_card_style(final=False)
@@ -191,6 +201,7 @@ class OverlayWindow(QWidget):
             return
         self._set_state("checking", "Checking speaker…", "Comparing voice signature")
         self._visual_stack.setCurrentIndex(0)
+        self._spinner.set_running(False)
         self._wave.set_active(True)
         self._set_text("")
         self._set_card_style(final=False)
@@ -201,6 +212,7 @@ class OverlayWindow(QWidget):
             return
         self._set_state("speech", "I hear you…", "Live transcription")
         self._visual_stack.setCurrentIndex(0)
+        self._spinner.set_running(False)
         self._wave.set_active(True)
         self._set_card_style(final=False)
         self._present()
@@ -210,6 +222,7 @@ class OverlayWindow(QWidget):
             return
         self._set_state("speech", "I hear you…", "Live transcription")
         self._visual_stack.setCurrentIndex(0)
+        self._spinner.set_running(False)
         self._wave.set_active(True)
         self._set_text(text)
         self._set_card_style(final=False)
@@ -220,6 +233,7 @@ class OverlayWindow(QWidget):
             return
         self._set_state("finalizing", "Finishing transcription…", "Analyzing the full utterance")
         self._visual_stack.setCurrentIndex(1)
+        self._spinner.set_running(False)
         self._wave.set_active(False)
         self._set_card_style(final=False)
         self._present()
@@ -229,6 +243,7 @@ class OverlayWindow(QWidget):
             return
         self._set_state("result", "Ready", "Text ready")
         self._visual_stack.setCurrentIndex(2)
+        self._spinner.set_running(False)
         self._result_line.setStyleSheet(
             "background: rgba(52, 211, 153, 0.65); border: none;"
         )
@@ -241,11 +256,49 @@ class OverlayWindow(QWidget):
         self._present()
         self._hide_timer.start(max(500, hold_ms))
 
+    def show_command_processing(self, detail: str = "Waiting for the result") -> None:
+        """Spinner shown after the final transcript while the command runs."""
+        if not self.config.enabled:
+            return
+        self._set_state("checking", "Executing command…", detail)
+        self._visual_stack.setCurrentIndex(3)
+        self._spinner.set_running(True)
+        self._wave.set_active(False)
+        self._hide_timer.stop()
+        self._set_text("")
+        self._set_card_style(final=False)
+        self._present()
+
+    def show_control_result(self, text: str, success: bool) -> None:
+        """Show the result of a command/agent action."""
+        if not self.config.enabled:
+            return
+        self._set_state(
+            "result" if success else "error",
+            "Command completed" if success else "Command failed",
+            "",
+        )
+        self._visual_stack.setCurrentIndex(2)
+        self._spinner.set_running(False)
+        self._result_line.setStyleSheet(
+            "background: rgba(52, 211, 153, 0.65); border: none;"
+            if success
+            else "background: rgba(248, 113, 113, 0.65); border: none;"
+        )
+        self._set_text(text or ("Done." if success else "The command failed."))
+        self._transcript.setStyleSheet(
+            f"color: {theme.GREEN if success else theme.RED}; font-size: 13px; background: transparent;"
+        )
+        self._set_card_style(final=success)
+        self._present()
+        self._hide_timer.start(6000 if success else 9000)
+
     def show_rejected(self, score: float) -> None:
         if not self.config.enabled:
             return
         self._set_state("rejected", "Different voice — skipping", "")
         self._visual_stack.setCurrentIndex(2)
+        self._spinner.set_running(False)
         self._result_line.setStyleSheet(
             "background: rgba(251, 191, 36, 0.55); border: none;"
         )
@@ -263,6 +316,7 @@ class OverlayWindow(QWidget):
             return
         self._set_state("error", "Error", "")
         self._visual_stack.setCurrentIndex(2)
+        self._spinner.set_running(False)
         self._result_line.setStyleSheet(
             "background: rgba(248, 113, 113, 0.55); border: none;"
         )
@@ -296,6 +350,7 @@ class OverlayWindow(QWidget):
         self._stop_animations()
         self._hide_timer.stop()
         self._type_timer.stop()
+        self._spinner.set_running(False)
         self._set_state("hidden", "Idle", "")
         self.setWindowOpacity(0.0)
         self.hide()

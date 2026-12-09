@@ -81,6 +81,9 @@ class MainWindow(QMainWindow):
         self._control_worker = None
         self._final_timeout_key: str | None = None
         self._warmup_pending = False
+        self._control_pending = False
+        self._control_result: tuple[str, bool] | None = None
+        self._control_result_shown = False
         self._enrollment_purpose: str | None = None
         self._enrollment_cancelled = False
         self._capture_seconds = 0.0
@@ -250,6 +253,8 @@ class MainWindow(QMainWindow):
         settings.saved.connect(self._on_config_saved)
         settings.warmupRequested.connect(self._warmup_whisper)
         settings.voicePageRequested.connect(lambda: self._switch_page(1))
+        settings.controlTestRequested.connect(self._test_control)
+        settings.controlAgentTestRequested.connect(self._test_agent)
         settings.note.connect(lambda text: self._show_banner(text, "warning"))
 
         self.about_page.openPathRequested.connect(self._open_path)
@@ -309,6 +314,7 @@ class MainWindow(QMainWindow):
         engine = AudioEngine(
             self.config.audio,
             self.config.vad,
+            noise=self.config.noise,
             mode="listen",
             voice_profile=self.profile.embedding if filter_on else None,
             voice_filter_enabled=filter_on,
@@ -328,6 +334,7 @@ class MainWindow(QMainWindow):
         if self.config.transcription.enabled:
             if not self.transcriber.isRunning():
                 self.transcriber.start()
+            self.transcriber.reset_queue()
             self.transcriber.preload(self.config.transcription)
             if self.config.voice.enabled and self.profile is None:
                 self.dashboard.show_banner(
@@ -507,15 +514,33 @@ class MainWindow(QMainWindow):
             getattr(segment, "duration_s", 0.0),
         )
         if self._control_worker is not None:
+            self._control_pending = True
+            self._control_result = None
+            self._control_result_shown = False
+            self.dashboard.set_control_activity(
+                "Processing command…", "muted", busy=True
+            )
+            self.statusBar().showMessage("Processing voice command…", 5000)
             self._control_worker.submit(text)
+        else:
+            self.dashboard.set_control_activity(
+                "Voice control is not running — command not executed.",
+                "warning",
+                busy=False,
+            )
 
     def _start_control(self) -> None:
         """Create the control worker from the settings, if control is enabled."""
         settings = self.config.control
+        self._stop_control()
         if not settings.enabled:
+            self._set_control_ui("Voice control: off", "muted")
+            self.dashboard.log_event(
+                "Voice control", "Disabled in Settings", "info"
+            )
             return
         try:
-            from ..actions.windows import DesktopUnavailable, WindowsDesktop
+            from ..actions.windows import WindowsDesktop
             from ..commands import CommandRouter
             from ..control_setup import api_key_from_environment, build_model, system_prompt
             from ..control_tools import build_registry, default_commands
@@ -523,15 +548,17 @@ class MainWindow(QMainWindow):
             from .. import paths
 
             desktop = WindowsDesktop()
+            desktop.check_dependencies()
             router = CommandRouter()
             for spec in default_commands():
                 router.add(spec)
+            api_key = api_key_from_environment()
             model = build_model(
                 local_url=settings.local_url,
                 local_model=settings.local_model,
                 hosted_url=settings.hosted_url,
                 hosted_model=settings.hosted_model,
-                api_key=api_key_from_environment(),
+                api_key=api_key,
             )
             self._control_worker = ControlWorker(
                 build_registry(desktop),
@@ -543,25 +570,127 @@ class MainWindow(QMainWindow):
             )
             self._control_worker.finished.connect(self._on_control_result)
             self._control_worker.start()
-            self.dashboard.log_event("Voice control", "Enabled. Commands are now executed.", "final")
+            if model is None:
+                status = "Voice control: commands only (no model configured)"
+                self._set_control_ui(status, "warning")
+                self.dashboard.log_event(
+                    "Voice control",
+                    "Enabled. Built-in commands work; configure a model for free-form requests.",
+                    "warning",
+                )
+            else:
+                local = settings.local_model or "-"
+                hosted = settings.hosted_model or "-"
+                status = f"Voice control: ready — local: {local}; hosted: {hosted}"
+                tone = "success"
+                if settings.hosted_model and not api_key and not settings.local_model:
+                    status += " (VOICESCOPE_API_KEY is missing)"
+                    tone = "warning"
+                self._set_control_ui(status, tone)
+                self.dashboard.log_event(
+                    "Voice control", "Enabled. Commands and agent are active.", "final"
+                )
         except Exception as exc:
             self._control_worker = None
             log.exception("Could not start voice control")
-            self.dashboard.log_event("Voice control", f"Could not start: {exc}", "error")
+            self._set_control_ui(f"Voice control: error — {exc}", "error")
+            self.dashboard.log_event(
+                "Voice control", f"Could not start: {exc}", "error"
+            )
+
+    def _stop_control(self) -> None:
+        if self._control_worker is not None:
+            self._control_worker.shutdown()
+            self._control_worker = None
+
+    def _set_control_ui(self, text: str, tone: str = "muted") -> None:
+        self.dashboard.set_control_status(text, tone)
+        self.settings_page.set_control_status(text, tone)
+
+    def _test_control(self) -> None:
+        if self._control_worker is None:
+            self._show_banner(
+                "Voice control is not running. Enable it, save the settings and "
+                "make sure the Windows action packages are installed.",
+                "warning",
+                9000,
+            )
+            return
+        self._control_worker.submit("list windows")
+        self.dashboard.log_event(
+            "Voice control", "Test request: list windows", "info"
+        )
+
+    def _test_agent(self) -> None:
+        if self._control_worker is None:
+            self._show_banner(
+                "Voice control is not running. Enable it and save the settings.",
+                "warning",
+                9000,
+            )
+            return
+        if not (self.config.control.local_model or self.config.control.hosted_model):
+            self._show_banner(
+                "No model is configured. Set a local Ollama model or a hosted "
+                "model in Settings first.",
+                "warning",
+                9000,
+            )
+            return
+        self._control_worker.submit(
+            "Use the list_windows tool and tell me how many windows are open."
+        )
+        self.dashboard.log_event(
+            "Agent test", "Request sent to the configured model…", "info"
+        )
 
     def _on_control_result(self, source: str, text: str) -> None:
         """Show what a command or the agent did."""
         if not text:
             return
-        kind = "error" if text.startswith("error") else "final"
-        self.dashboard.log_event(
-            "Command" if source == "command" else "Agent", text, kind
+        if source == "command":
+            success = not text.startswith("error")
+            label = "Command"
+        elif source == "none":
+            success = False
+            label = "Control"
+        else:
+            success = not text.lower().startswith(("error", "i couldn't", "i can't", "sorry"))
+            label = "Agent"
+        kind = "final" if success else ("warning" if source == "none" else "error")
+        self.dashboard.log_event(label, text, kind)
+        self.statusBar().showMessage(text[:300], 8000)
+        self._control_pending = False
+        self._control_result = (text, success)
+        self._control_result_shown = False
+        self.dashboard.set_control_activity(
+            text if len(text) <= 220 else text[:217].rstrip() + "...",
+            "success" if success else ("warning" if source == "none" else "error"),
+            busy=False,
+            auto_hide_ms=9000,
         )
-        if self.config.overlay.enabled:
-            if kind == "error":
-                self.overlay.show_error(text)
-            else:
-                self.overlay.set_detail(text)
+        if self._final_hold or self._finalizing_keys:
+            # The green transcript marker is still visible; show the command
+            # result after it clears.
+            return
+        self._show_control_after_final()
+
+    def _show_control_after_final(self) -> None:
+        """Display a pending command result, or the processing spinner."""
+        if self._control_result is not None and not self._control_result_shown:
+            text, success = self._control_result
+            self._control_result_shown = True
+            if self.config.overlay.enabled:
+                self.overlay.show_control_result(text, success)
+            self._set_pill("result" if success else "error", "Done" if success else "Failed")
+            return
+        if self._control_pending:
+            if (
+                self.config.overlay.enabled
+                and self._engine_state not in {"speech"}
+            ):
+                self.overlay.show_command_processing()
+            self._set_pill("processing", "Executing…")
 
     def abort_control(self) -> None:
         """Stop the agent before its next action."""
@@ -604,6 +733,7 @@ class MainWindow(QMainWindow):
                     ):
                         self.overlay.show_partial(text)
                     self._set_pill("speech", "Speech")
+                    self._show_control_after_final()
                     return
             pills = {
                 "listening": ("listening", "Listening"),
@@ -614,6 +744,7 @@ class MainWindow(QMainWindow):
         else:
             self.dashboard.set_engine_state("idle")
             self._set_pill("idle", "Idle")
+        self._show_control_after_final()
 
     def _final_timeout(self) -> None:
         key = self._final_timeout_key
@@ -1050,6 +1181,7 @@ class MainWindow(QMainWindow):
         self._update_device_label()
         self.statusBar().showMessage("Settings saved.", 5000)
         self.dashboard.log_event("Settings", "Configuration saved", "success")
+        self._start_control()
         if self.engine is not None and self.engine.isRunning():
             if self._engine_mode == "listen":
                 self._show_banner(

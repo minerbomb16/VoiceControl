@@ -35,6 +35,229 @@ def _setup(tmp_path: Path, turns: list[dict]) -> tuple[Controller, list[str]]:
     return controller, calls
 
 
+def test_close_action_reports_completion_even_if_model_asks_follow_up(tmp_path: Path) -> None:
+    registry = ToolRegistry()
+    calls: list[str] = []
+
+    @registry.register(description="Close an application.")
+    def close_app(name: str) -> str:
+        calls.append(name)
+        return f"closed {name}"
+
+    class Model:
+        def respond(self, request: dict) -> dict:
+            if not any(message.get("role") == "tool" for message in request["messages"]):
+                return {"tool": "close_app", "arguments": {"name": "calculator"}}
+            return {"done": "Do you want anything else?"}
+
+    router = CommandRouter()
+    controller = Controller(
+        registry, router, Model(), log_path=tmp_path / "actions.jsonl"
+    )
+
+    outcome = controller.handle("close calculator")
+
+    assert calls == ["calculator"]
+    assert outcome.done == "Closed calculator."
+
+
+def test_agent_cannot_close_unrequested_apps(tmp_path: Path) -> None:
+    calls: list[str] = []
+    registry = ToolRegistry()
+
+    @registry.register(description="Close an app.")
+    def close_app(name: str) -> str:
+        calls.append(name)
+        return f"closed {name}"
+
+    class Model:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def respond(self, request: dict) -> dict:
+            self.turn += 1
+            if self.turn == 1:
+                return {"tool": "close_app", "arguments": {"name": "calculator"}}
+            if self.turn == 2:
+                return {"tool": "close_app", "arguments": {"name": "Notepad++"}}
+            return {"done": "Closed both apps."}
+
+    controller = Controller(
+        registry, CommandRouter(), Model(), log_path=tmp_path / "actions.jsonl"
+    )
+
+    outcome = controller.handle("close calculator")
+
+    assert calls == ["calculator"]
+    assert outcome.done == "Closed calculator."
+
+
+def test_agent_cannot_launch_app_when_user_asked_for_calculation(tmp_path: Path) -> None:
+    calls: list[str] = []
+    registry = ToolRegistry()
+
+    @registry.register(description="Open an app.")
+    def launch(name: str) -> str:
+        calls.append(name)
+        return f"started {name}"
+
+    class Model:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def respond(self, request: dict) -> dict:
+            self.turn += 1
+            if self.turn == 1:
+                return {"tool": "launch", "arguments": {"name": "calculator"}}
+            return {"done": "Opened calculator."}
+
+    controller = Controller(
+        registry, CommandRouter(), Model(), log_path=tmp_path / "actions.jsonl"
+    )
+
+    outcome = controller.handle("add 2 numbers in calculator")
+
+    assert calls == []
+    assert outcome.done == "I could not open the requested application."
+
+
+def test_agent_opens_app_when_user_says_only_the_app_name(tmp_path: Path) -> None:
+    calls: list[str] = []
+    registry = ToolRegistry()
+
+    @registry.register(description="Open an app.")
+    def launch(name: str) -> str:
+        calls.append(name)
+        return f"started {name}"
+
+    class Model:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def respond(self, request: dict) -> dict:
+            self.turn += 1
+            if self.turn == 1:
+                return {"tool": "launch", "arguments": {"name": "calculator"}}
+            return {"done": "Opened calculator."}
+
+    controller = Controller(
+        registry, CommandRouter(), Model(), log_path=tmp_path / "actions.jsonl"
+    )
+
+    outcome = controller.handle("calculator")
+
+    assert calls == ["calculator"]
+    assert outcome.done == "Opened calculator."
+
+
+def test_agent_opens_app_on_an_opening_verb(tmp_path: Path) -> None:
+    calls: list[str] = []
+    registry = ToolRegistry()
+
+    @registry.register(description="Open an app.")
+    def launch(name: str) -> str:
+        calls.append(name)
+        return f"started {name}"
+
+    class Model:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def respond(self, request: dict) -> dict:
+            self.turn += 1
+            if self.turn == 1:
+                return {"tool": "launch", "arguments": {"name": "calculator"}}
+            return {"done": "Opened calculator."}
+
+    controller = Controller(
+        registry, CommandRouter(), Model(), log_path=tmp_path / "actions.jsonl"
+    )
+
+    outcome = controller.handle("opening calculator")
+
+    assert calls == ["calculator"]
+    assert outcome.done == "Opened calculator."
+
+
+def test_agent_does_not_launch_when_asked_about_an_app(tmp_path: Path) -> None:
+    calls: list[str] = []
+    registry = ToolRegistry()
+
+    @registry.register(description="Open an app.")
+    def launch(name: str) -> str:
+        calls.append(name)
+        return f"started {name}"
+
+    class Model:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def respond(self, request: dict) -> dict:
+            self.turn += 1
+            if self.turn == 1:
+                return {"tool": "launch", "arguments": {"name": "calculator"}}
+            return {"done": "Opened calculator."}
+
+    controller = Controller(
+        registry, CommandRouter(), Model(), log_path=tmp_path / "actions.jsonl"
+    )
+
+    outcome = controller.handle("is calculator open")
+
+    assert calls == []
+    assert outcome.done == "I could not open the requested application."
+
+
+def test_agent_opens_only_one_application_per_request(tmp_path: Path) -> None:
+    calls: list[str] = []
+    registry = ToolRegistry()
+
+    @registry.register(description="Open an app.")
+    def launch(name: str) -> str:
+        calls.append(name)
+        return f"started {name}"
+
+    class Model:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def respond(self, request: dict) -> dict:
+            self.turn += 1
+            if self.turn == 1:
+                return {"tool": "launch", "arguments": {"name": "chrome"}}
+            if self.turn == 2:
+                return {"tool": "launch", "arguments": {"name": "edge"}}
+            return {"done": "Opened chrome."}
+
+    controller = Controller(
+        registry, CommandRouter(), Model(), log_path=tmp_path / "actions.jsonl"
+    )
+
+    outcome = controller.handle("open chrome browser")
+
+    assert calls == ["chrome"]
+    assert outcome.done == "Opened chrome."
+
+
+def test_unknown_text_without_a_model_does_not_crash(tmp_path: Path) -> None:
+    registry = ToolRegistry()
+
+    @registry.register(description="Mute the sound.")
+    def mute() -> str:
+        return "ok"
+
+    router = CommandRouter()
+    router.add(CommandSpec(patterns=["mute"], tool="mute"))
+    controller = Controller(registry, router, None, log_path=tmp_path / "actions.jsonl")
+
+    known = controller.handle("mute")
+    unknown = controller.handle("please do something clever")
+
+    assert known.source == "command"
+    assert unknown.source == "none"
+    assert "No language model" in unknown.done
+
+
 def test_known_command_runs_without_the_model(tmp_path: Path) -> None:
     controller, calls = _setup(tmp_path, [])
 

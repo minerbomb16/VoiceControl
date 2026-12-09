@@ -5,10 +5,10 @@ import json
 from voicescope.config import AppConfig, ControlConfig
 
 
-def test_control_defaults_are_off_and_local_first() -> None:
+def test_control_defaults_are_enabled_and_local_first() -> None:
     config = ControlConfig()
 
-    assert config.enabled is False
+    assert config.enabled is True
     assert config.local_url == "http://localhost:11434/v1"
     assert config.local_model == ""
     assert control_order(config) == "local"
@@ -39,7 +39,7 @@ def test_old_config_file_without_control_section_still_loads(tmp_path) -> None:
 
     loaded = AppConfig.load(path)
 
-    assert loaded.control.enabled is False
+    assert loaded.control.enabled is True
     assert loaded.max_history == 50
 
 

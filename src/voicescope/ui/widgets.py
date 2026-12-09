@@ -377,6 +377,50 @@ class ArcGauge(QWidget):
 
 
 # --------------------------------------------------------------------- banner
+class Spinner(QWidget):
+    """Small rotating arc used as a busy indicator."""
+
+    def __init__(self, size: int = 20, parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(size, size)
+        self._angle = 0
+        self._running = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(70)
+        self._timer.timeout.connect(self._tick)
+        self.hide()
+
+    def set_running(self, running: bool) -> None:
+        self._running = running
+        if running:
+            self.show()
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
+            self.hide()
+        self.update()
+
+    def _tick(self) -> None:
+        self._angle = (self._angle + 24) % 360
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if not self._running:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(2.5, 2.5, self.width() - 5, self.height() - 5)
+        pen = QPen(QColor(theme.BORDER), 3)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.drawArc(rect, 0, 360 * 16)
+        pen = QPen(QColor(theme.ACCENT_BRIGHT), 3)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.drawArc(rect, -self._angle * 16, 100 * 16)
+
+
 class Banner(QFrame):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)

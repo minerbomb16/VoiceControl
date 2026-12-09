@@ -9,6 +9,8 @@ class FakeDesktop:
         self.volume = 50
         self.muted = False
         self.launches: list[str] = []
+        self.closed_apps: list[str] = []
+        self.closed_windows: list[str] = []
         self.keys: list[str] = []
         self.focused: list[str] = []
 
@@ -18,8 +20,20 @@ class FakeDesktop:
     def set_muted(self, muted: bool) -> None:
         self.muted = muted
 
-    def launch(self, name: str) -> None:
+    def launch(self, name: str) -> str:
         self.launches.append(name)
+        return name
+
+    def close_application(self, name: str) -> str:
+        self.closed_apps.append(name)
+        return name
+
+    def close_window(self, title: str) -> str:
+        self.closed_windows.append(title)
+        return title
+
+    def minimize_window(self, title: str) -> str:
+        return title
 
     def press(self, key_string: str) -> None:
         self.keys.append(key_string)
@@ -34,7 +48,7 @@ def test_registry_offers_the_core_tools() -> None:
 
     names = {tool.name for tool in registry}
 
-    assert {"set_volume", "mute", "unmute", "launch", "press_keys", "focus_window"} <= names
+    assert {"set_volume", "mute", "unmute", "launch", "close_app", "press_keys", "focus_window"} <= names
 
 
 def test_set_volume_tool_sets_the_level() -> None:
@@ -93,6 +107,15 @@ def test_focus_window_tool_brings_a_window_to_front() -> None:
     assert desktop.focused == ["Notepad"]
 
 
+def test_close_app_tool_closes_by_name() -> None:
+    desktop = FakeDesktop()
+    registry = build_registry(desktop)
+
+    registry.call("close_app", {"name": "calculator"})
+
+    assert desktop.closed_apps == ["calculator"]
+
+
 def test_default_commands_match_the_core_tools() -> None:
     from voicescope.commands import CommandRouter
 
@@ -102,6 +125,12 @@ def test_default_commands_match_the_core_tools() -> None:
 
     assert router.match("mute").tool == "mute"
     assert router.match("unmute").tool == "unmute"
+    assert router.match("unmute volume").tool == "unmute"
+    assert router.match("turn the volume back on").tool == "unmute"
+    assert router.match("mute the volume").tool == "mute"
+    assert router.match("volume off").tool == "mute"
+    assert router.match("set the volume to 50%").arguments == {"level": 50}
+    assert router.match("set the volume to 50 percent").arguments == {"level": 50}
     assert router.match("volume 40 percent").arguments == {"level": 40}
 
 

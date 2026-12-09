@@ -42,6 +42,9 @@ def test_loop_sends_tool_results_with_the_matching_call_id() -> None:
     assert calls == [40]
     assert result.done == "Volume set to 40."
     second_request_messages = server.requests[1]["messages"]
+    assert second_request_messages[-2]["role"] == "assistant"
+    assert second_request_messages[-2]["tool_calls"][0]["id"] == "call_7"
+    assert second_request_messages[-2]["tool_calls"][0]["function"]["name"] == "set_volume"
     assert second_request_messages[-1]["tool_call_id"] == "call_7"
     assert second_request_messages[-1]["content"] == "ok: ok"
 
@@ -55,3 +58,29 @@ def test_loop_ends_when_the_model_returns_an_empty_answer() -> None:
 
     assert result.done == ""
     assert calls == []
+
+
+def test_loop_does_not_execute_the_same_tool_call_twice() -> None:
+    calls: list[int] = []
+    registry = ToolRegistry()
+
+    @registry.register(description="Open a program.")
+    def launch(name: str) -> str:
+        calls.append(name)
+        return name
+
+    class RepeatModel:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        def respond(self, request: dict) -> dict:
+            self.turn += 1
+            if self.turn <= 2:
+                return {"tool": "launch", "arguments": {"name": "chrome"}}
+            return {"done": "Opened chrome."}
+
+    result = run_agent("open chrome browser", registry, RepeatModel())
+
+    assert calls == ["chrome"]
+    assert any("Duplicate" in (step.error or "") for step in result.history)
+    assert result.done == "Opened chrome."

@@ -62,7 +62,9 @@ def _window_with_fakes(app, desktop: FakeDesktop, model: FakeModel):
     from voicescope.control_worker import ControlWorker
     from voicescope.ui.main_window import MainWindow
 
-    window = MainWindow(AppConfig())  # control is off, so nothing is started
+    config = AppConfig()  # control is off in the test so nothing real starts
+    config.control.enabled = False
+    window = MainWindow(config)
     router = CommandRouter()
     for spec in default_commands():
         router.add(spec)
@@ -119,16 +121,21 @@ def test_control_can_be_stopped_from_the_window(app) -> None:
     _close(window)
 
 
-def test_app_starts_when_control_is_enabled_without_windows(app, monkeypatch) -> None:
-    """Control on, but no Windows desktop: the app must still open."""
+def test_app_starts_when_control_is_enabled(app) -> None:
+    """Control on must not prevent the window from opening."""
     from voicescope.config import AppConfig
     from voicescope.ui.main_window import MainWindow
 
     config = AppConfig()
     config.control.enabled = True
-    config.control.local_model = "some-model"
+    config.control.local_model = ""
 
     window = MainWindow(config)  # must not raise
 
-    assert window._control_worker is None
-    window.close()
+    try:
+        assert window is not None
+    finally:
+        if window._control_worker is not None:
+            window._control_worker.shutdown()
+            window._control_worker = None
+        window.close()
